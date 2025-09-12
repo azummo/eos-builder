@@ -27,6 +27,7 @@ extern Record* records;
 extern Record* headers;
 
 int sockfd, thread_sockfd[NUM_THREADS];
+pthread_mutex_t thread_sockfd_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 time_offsets offsets;
 
@@ -106,11 +107,21 @@ void* listener_child(void* psock) {
   while(1) {
     int r = recv(sock, packet_buffer, sizeof(tcp_header), 0);
     if (r<0) {
-      die("Error reading from socket");
+      perror("Error reading from socket");
+      close(sock);
+      pthread_mutex_lock(&thread_sockfd_mutex);
+      *((int*) psock) = 0;  // Mark socket as available for reuse
+      pthread_mutex_unlock(&thread_sockfd_mutex);
+      free(packet_buffer);
       return NULL;
     }
     else if (r==0) {
       printf("Client terminated connection on socket %i\n", sock);
+      close(sock);
+      pthread_mutex_lock(&thread_sockfd_mutex);
+      *((int*) psock) = 0;  // Mark socket as available for reuse
+      pthread_mutex_unlock(&thread_sockfd_mutex);
+      free(packet_buffer);
       return NULL;
     }
 
@@ -159,6 +170,12 @@ void* listener_child(void* psock) {
     }
   }
 
+  // Cleanup on exit
+  close(sock);
+  pthread_mutex_lock(&thread_sockfd_mutex);
+  *((int*) psock) = 0;  // Mark socket as available for reuse
+  pthread_mutex_unlock(&thread_sockfd_mutex);
+  free(packet_buffer);
   return NULL;
 }
 
@@ -193,13 +210,32 @@ void* listener(void* ptr) {
     int newsockfd = accept(sockfd, (struct sockaddr*) &cli_addr, &clilen);
     if(newsockfd < 0) die("ERROR on accept");
     else {
-      thread_sockfd[thread_index] = newsockfd;
-      printf("Spawning listener_child thread with index %i\n", thread_index);
+      // Find an available thread slot
+      int slot = -1;
+      pthread_mutex_lock(&thread_sockfd_mutex);
+      for(int i = 0; i < NUM_THREADS; i++) {
+        if(thread_sockfd[i] == 0) {
+          slot = i;
+          break;
+        }
+      }
+
+      // If no free slot, reject the connection
+      if(slot == -1) {
+        pthread_mutex_unlock(&thread_sockfd_mutex);
+        printf("Cannot accept incoming connection. All sockets currently in use\n");
+        close(newsockfd);
+        continue;
+      }
+
+      thread_sockfd[slot] = newsockfd;
+      pthread_mutex_unlock(&thread_sockfd_mutex);
+      printf("Spawning listener_child thread with index %i\n", slot);
       memset(&offsets, 0, sizeof(time_offsets));
-      pthread_create(&(threads[thread_index]),
+      pthread_create(&(threads[slot]),
             NULL,
             listener_child,
-            (void*)&(thread_sockfd[thread_index]));
+            (void*)&(thread_sockfd[slot]));
       thread_index++;
     }
   }
