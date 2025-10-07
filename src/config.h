@@ -15,6 +15,7 @@ typedef struct {
   int evb_port;  //!< Event builder port
   int evb_slice;  //!< Timestamp chunking
   float evb_ptb_clk_scale;  //!< PTB vs. CAEN clock scale
+  float evb_muon_clk_scale;  //!< Muon vs. CAEN clock scale
 
   char* monitor_address;  //!< Monitor address
   int monitor_port;  //!< Monitor port

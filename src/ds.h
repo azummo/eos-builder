@@ -14,6 +14,7 @@
 #include <stdint.h>
 #include <time.h>
 #include <evb/ptb.h>
+#include <evb/muon.h>
 #include <evb/uthash.h>
 
 #define NDIGITIZERS 17
@@ -91,8 +92,10 @@ typedef struct {
   RecordType type;  //!< Type of record (event data)
   CAENEvent caen[NDIGITIZERS];  //!< Array of digitizer data
   ptb_trigger_t ptb;  //!< PTB record
+  MuonEvent muon;  //!< Muon detector data
   uint32_t caen_status;  //!< Bit mask indicating which V1730 data is filled
   uint8_t ptb_status;  //!< Boolean indicating whether PTB data is filled
+  uint8_t muon_status;  //!< Boolean indicating whether muon data is filled
   pthread_mutex_t lock;  //!< Lock for this record
   struct timespec creation_time;  //!< Wall time for event record creation
   UT_hash_handle hh;

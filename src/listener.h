@@ -41,6 +41,7 @@ typedef struct {
   uint64_t ptb_dt;
   uint64_t ptb;
   uint64_t caen[NDIGITIZERS];
+  uint64_t muon;
 } time_offsets;
 
 
@@ -59,6 +60,7 @@ typedef enum {
   RUN_START_PACKET,
   RUN_END_PACKET,
   UNK_PACKET,
+  MUON_PACKET
 } PacketType;
 
 /** Helpers */

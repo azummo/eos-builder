@@ -34,6 +34,9 @@ Config* config_parse(char* config_file) {
   config->evb_ptb_clk_scale = \
     json_object_get_double(get_obj(json, "builder", "ptb_clk"));
 
+  config->evb_muon_clk_scale = \
+    json_object_get_double(get_obj(json, "builder", "muon_clk"));
+
   config->evb_port = json_object_get_double(get_obj(json, "network", "port"));
 
   // Monitor

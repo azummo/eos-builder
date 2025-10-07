@@ -5,6 +5,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <signal.h>
@@ -16,6 +17,7 @@
 #include <evb/ds.h>
 #include <evb/ptb.h>
 #include <evb/daq.h>
+#include <evb/muon.h>
 #include <evb/uthash.h>
 
 #define NUM_THREADS 5
@@ -146,6 +148,12 @@ void* listener_child(void* psock) {
       case (DAQ_PACKET): {
         recv_all(sock, packet_buffer+4, sizeof(DigitizerData));
         accept_daq(packet_buffer);
+        break;
+      }
+
+      case (MUON_PACKET): {
+        recv_all(sock, packet_buffer+4, sizeof(MuonData));
+        accept_muon(packet_buffer);
         break;
       }
 
