@@ -15,18 +15,24 @@
  * @struct MuonEvent
  * Single muon detector event (matches muon_t in readout).
  */
+
 typedef struct {
     uint64_t timestamp;  //!< Timestamp in nanoseconds
     uint64_t data[3];    //!< 192 bits of detector data (136 bits used)
 } MuonEvent;
 
+
+typedef struct {
+//    uint64_t timestamp;  //!< Timestamp in nanoseconds
+    uint64_t data[3];    //!< 192 bits of detector data, (136 bits used)
+} MuonDataEvent;
 /**
  * @struct MuonData
  * Batch of muon events sent from production readout.
  */
 typedef struct {
     uint64_t n_events;
-    MuonEvent events[20];
+    MuonDataEvent events[20];
 } MuonData;
 
 /**

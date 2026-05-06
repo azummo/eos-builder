@@ -25,6 +25,7 @@ Event* event_create(uint64_t key) {
   e->type = DETECTOR_EVENT;
   e->caen_status = 0;
   e->ptb_status = 0;
+  e->muon_status = 0;
   if(!config->ptb_exists) {
     e->ptb.trigger_word = 1;
     e->ptb.timestamp = 0;
@@ -73,7 +74,8 @@ unsigned int event_count() {
 uint8_t event_ready(Event* s) {
   if (!s) return false;
   return ((s->ptb_status || !config->ptb_exists) &&
-          (s->caen_status & config->dig_mask) == config->dig_mask);
+          (s->caen_status & config->dig_mask) == config->dig_mask &&
+	  s->muon_status);
 }
 
 /** Runs. */

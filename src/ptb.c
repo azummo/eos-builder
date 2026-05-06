@@ -3,6 +3,7 @@
 #include <evb/ds.h>
 #include <evb/listener.h>
 #include <evb/ptb.h>
+#include <inttypes.h>
 
 extern Config* config;
 extern Event* events;
@@ -54,6 +55,12 @@ void accept_ptb(char* data) {
       uint64_t ts = t->timestamp + offsets.ptb_dt - offsets.ptb;
 
       uint64_t key = ptb_key(ts, NULL);
+
+      printf("[ptb] key: 0x%016" PRIx64 ", timestamp: 0x%016" PRIx64 ", raw timestamp: 0x%016" PRIx64 "\n",
+             (uint64_t)key,
+             (uint64_t)ts,
+             (uint64_t)t->timestamp);
+
 
       Event* e_prev = event_at(key-1);
       Event* e = event_at(key);

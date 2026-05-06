@@ -220,8 +220,12 @@ void* shipper(void* ptr) {
     }
 
       if (!event_ready(e)) {
-        printf("# write partial key %li (ptb %i, caen %i)\n",
-               e->id, e->ptb_status, e->caen_status);
+        printf("# write partial key %li (ptb %i, caen %i, muon %i)\n",
+               e->id, e->ptb_status, e->caen_status, e->muon_status);
+      }
+      else {
+        printf("# writing full key %li (ptb %i, caen %i, muon %i)\n",
+               e->id, e->ptb_status, e->caen_status, e->muon_status);
       }
 
       CDABHeader cdh;
