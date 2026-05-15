@@ -15,6 +15,7 @@
 #include <evb/listener.h>
 #include <evb/shipper.h>
 #include <evb/ds.h>
+#include <evb/hdf5_writer_bridge.h>
 #include <evb/ptb.h>
 #include <evb/daq.h>
 #include <evb/muon.h>
@@ -22,7 +23,7 @@
 
 #define NUM_THREADS 5
 
-extern FILE* outfile;
+extern Hdf5Writer* hdf5_out;
 extern Config* config;
 extern Event* events;
 extern Record* records;
@@ -59,9 +60,10 @@ void handler(int signal) {
     }
     printf("Closing sockets...\n");
     close_sockets();
-    if (outfile) {
-      printf("Closing run file...\n");
-      fclose(outfile);
+    if (hdf5_out) {
+      printf("Closing HDF5 run file...\n");
+      hdf5_writer_close(hdf5_out);
+      hdf5_out = NULL;
     }
     exit(0);
   }

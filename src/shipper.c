@@ -20,6 +20,7 @@
 #include <evb/config.h>
 #include <evb/shipper.h>
 #include <evb/ds.h>
+#include <evb/hdf5_writer_bridge.h>
 #include <evb/version.h>
 
 extern Config* config;
@@ -38,8 +39,7 @@ void handler(int signal);
 
 char fileid[250] = "";
 char filename[270] = "";
-char convert_command[500] = "";
-FILE* outfile;
+Hdf5Writer* hdf5_out = NULL;
 
 RunStart rs;
 RunEnd re;
@@ -62,25 +62,7 @@ void send_all(int socket_handle, char* data, int size) {
   assert(total == size);
 }
 
-void *convert_function(void *arg) {
-    char *command = (char *)arg;
-    system(command);
-    return NULL;
-}
-
-void convert_cdab(char* fileid, int last_subrun_number) {
- pthread_t convert_thread_id;
- sprintf(convert_command,"%s %s_%03i.cdab %s_%03i.hdf5", config->converter,
-         fileid, last_subrun_number, fileid, last_subrun_number);
- int result = pthread_create(&convert_thread_id, NULL, convert_function, convert_command);
- if (result != 0) {
-   perror("pthread_create failed");
- }
-  pthread_detach(convert_thread_id);
-}
-
 void* shipper(void* ptr) {
-  outfile = NULL;
   //int run_id = -1;
   //int start_key = 0;
 
@@ -135,10 +117,10 @@ void* shipper(void* ptr) {
         run_number = rs.run_number;
         subrun_number = 0;
 
-        if (outfile) {
+        if (hdf5_out) {
           printf("# new run %i started with run active.\n", run_number);
-          fclose(outfile);
-          outfile = NULL;
+          hdf5_writer_close(hdf5_out);
+          hdf5_out = NULL;
         }
         struct stat sb;
         if (stat(rs.outdir, &sb) == 0 && S_ISDIR(sb.st_mode)){
@@ -149,15 +131,12 @@ void* shipper(void* ptr) {
 	  printf("Outputting to current directory\n");
           sprintf(fileid, "eos_run_%06i", run_number);
         }
-        sprintf(filename, "%s_%03i.cdab", fileid, subrun_number);
+        sprintf(filename, "%s_%03i.hdf5", fileid, subrun_number);
         printf("> Start run %i, key %li => %s\n", run_number, h_key, filename);
-        outfile = fopen(filename, "wb+");
-
-        CDABHeader cdh;
-        cdh.record_type = RUN_START;
-        cdh.size = sizeof(RunStart);
-        fwrite(&cdh, sizeof(CDABHeader), 1, outfile);
-        fwrite(&rs, sizeof(RunStart), 1, outfile);
+        hdf5_out = hdf5_writer_open(filename, &rs);
+        if (!hdf5_out) {
+          printf("# error: could not open HDF5 writer for %s\n", filename);
+        }
       }
       else if (r && r->type == RUN_END && h_key >= e_key) {
         end_run = true;
@@ -165,20 +144,12 @@ void* shipper(void* ptr) {
       else if (r && r->type == RUN_END && (h_key < e_key || e_key == -1)) {
         RunEnd* run_end = (RunEnd*) r->data;
         re = *run_end;
-        if (outfile) {
-
-          CDABHeader cdh;
-          cdh.record_type = RUN_END;
-          cdh.size = sizeof(RunEnd);
-          fwrite(&cdh, sizeof(CDABHeader), 1, outfile);
-          fwrite(&re, sizeof(RunEnd), 1, outfile);
-
+        if (hdf5_out) {
           printf("< End run %i, key %li => %s\n", run_number, h_key, filename);
-          fclose(outfile);
-          outfile = NULL;
+          hdf5_writer_close(hdf5_out);
+          hdf5_out = NULL;
           sprintf(filename,"NO RUN ACTIVE");
-          printf("> Processing subrun %i\n", subrun_number);
-          convert_cdab(fileid, subrun_number);
+          printf("> Finished HDF5 subrun %i\n", subrun_number);
 	  end_run = false;
         }
       }
@@ -204,7 +175,7 @@ void* shipper(void* ptr) {
         continue;
       }
 
-    if (!outfile) {
+    if (!hdf5_out) {
       ninactive++;
 /*
       printf("# events received with no run active, key %li.\n", e_key);
@@ -228,16 +199,17 @@ void* shipper(void* ptr) {
                e->id, e->ptb_status, e->caen_status, e->muon_status);
       }
 
-      CDABHeader cdh;
-      cdh.record_type = DETECTOR_EVENT;
-      cdh.size = sizeof(Event);
-      fwrite(&cdh, sizeof(CDABHeader), 1, outfile);
-      fwrite(e, sizeof(Event), 1, outfile);
+      if (hdf5_out) {
+        hdf5_writer_append_event(hdf5_out, e);
+      }
       bytes_written += sizeof(Event) + sizeof(CDABHeader);
       file_gigabytes_written += (double)(sizeof(Event) + sizeof(CDABHeader))/1e9;
       events_written++;
 
       if (sockfd > -1) {
+        CDABHeader cdh;
+        cdh.record_type = DETECTOR_EVENT;
+        cdh.size = sizeof(Event);
         send_all(sockfd, (char*) &cdh, sizeof(CDABHeader));
         send_all(sockfd, (char*) e, sizeof(Event));
       }
@@ -245,23 +217,19 @@ void* shipper(void* ptr) {
       free(e);
 
       if (file_gigabytes_written > config->max_file_size) {
-        int last_subrun_number = subrun_number;
         subrun_number++;
-        sprintf(filename, "%s_%03i.cdab", fileid, subrun_number);
-	fclose(outfile);
-        outfile = fopen(filename, "wb+");
-
-        CDABHeader cdh;
-        cdh.record_type = RUN_START;
-        cdh.size = sizeof(RunStart);
-        fwrite(&cdh, sizeof(CDABHeader), 1, outfile);
-        fwrite(&rs, sizeof(RunStart), 1, outfile);
+        sprintf(filename, "%s_%03i.hdf5", fileid, subrun_number);
+        if (hdf5_out) {
+          hdf5_writer_close(hdf5_out);
+          hdf5_out = NULL;
+        }
+        hdf5_out = hdf5_writer_open(filename, &rs);
+        if (!hdf5_out) {
+          printf("# error: could not open HDF5 writer for %s\n", filename);
+        }
 
 	printf("> Start subrun %i => %s\n", subrun_number, filename);
         file_gigabytes_written = 0;
-
-        printf("> Processing subrun %i\n", last_subrun_number);
-        convert_cdab(fileid, last_subrun_number);
       }
     }
 

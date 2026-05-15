@@ -1,7 +1,6 @@
 {
   "builder": {
     "output_dir": "/mnt/raid/data/evb/default/",
-    "converter": "/home/azummo/eos-daq-scripts/cdab_to_hdf5/cdab_to_hdf5",
     "max_file_size": 1.0,
     "slice": 4,
     "ptb_clk": 2,

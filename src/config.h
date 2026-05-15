@@ -9,7 +9,7 @@ typedef struct {
   char* file;  //!< Config file
 
   char* output_dir; //!< Output directory
-  char* converter; //!< Location of cdab_to_hdf5 converter
+  char* converter; //!< Optional; legacy cdab_to_hdf5 path (unused when writing HDF5 directly)
   double max_file_size; //!< Max file size in gigabytes before creating new subrun
 
   int evb_port;  //!< Event builder port

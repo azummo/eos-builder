@@ -24,8 +24,13 @@ Config* config_parse(char* config_file) {
   config->output_dir = \
     (char*)json_object_get_string(get_obj(json, "builder", "output_dir"));
 
-  config->converter = \
-    (char*)json_object_get_string(get_obj(json, "builder", "converter"));
+  json_object* builder_obj = json_object_object_get(json, "builder");
+  json_object* conv_obj = NULL;
+  if (builder_obj && json_object_object_get_ex(builder_obj, "converter", &conv_obj)) {
+    config->converter = (char*)json_object_get_string(conv_obj);
+  } else {
+    config->converter = NULL;
+  }
 
   config->max_file_size = json_object_get_double(get_obj(json, "builder", "max_file_size"));
 
@@ -68,6 +73,9 @@ void config_print(const Config* c) {
   if (!c) return;
 
   printf("*  output_dir: %s\n", c->output_dir);
+  if (c->converter) {
+    printf("*  converter: %s\n", c->converter);
+  }
   printf("*  max_file_size: %0.2f GB\n", c->max_file_size);
   printf("*  evb_port: %i\n", c->evb_port);
   printf("*  monitor_address: %s\n", c->monitor_address);
