@@ -37,6 +37,12 @@ static Event* event_insert_locked(uint64_t key) {
     e->ptb.timestamp = 0;
     e->ptb.word_type = 0;
   }
+  if (!config->muon_exists) {
+    e->muon.timestamp = 0;
+    e->muon.data[0] = 1;
+    e->muon.data[1] = 0;
+    e->muon.data[2] = 0;
+  }
   clock_gettime(CLOCK_MONOTONIC, &e->creation_time);
   HASH_ADD(hh, events, id, sizeof(uint64_t), e);
   return e;
@@ -138,7 +144,7 @@ uint8_t event_ready(Event* s) {
   pthread_mutex_lock(&s->lock);
   ready = ((s->ptb_status || !config->ptb_exists) &&
            (s->caen_status & config->dig_mask) == config->dig_mask &&
-           s->muon_status);
+           (s->muon_status || !config->muon_exists));
   pthread_mutex_unlock(&s->lock);
   return ready;
 }

@@ -19,6 +19,7 @@
   
   "daq": {
     "ptb_exists": 0,
+    "muon_exists": 0,
     "digitizers": [
       "serial-19857"
     ]

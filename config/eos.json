@@ -18,6 +18,7 @@
   
   "daq": {
     "ptb_exists": 1,
+    "muon_exists": 1,
     "digitizers": [
       "19858",
       "24190",

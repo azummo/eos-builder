@@ -21,6 +21,7 @@ typedef struct {
   int monitor_port;  //!< Monitor port
 
   int ptb_exists;  //!< If the ptb exists
+  int muon_exists;  //!< If the muon detector exists
   uint8_t dig_ndig;  //!< Number of digitizers
   uint32_t dig_mask;  //!< Bit mask for expected digitizers
   char* dig_ids[MAX_DIGITIZERS];  //!< Digitizer ID serial names

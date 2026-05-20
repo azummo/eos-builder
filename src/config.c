@@ -53,6 +53,7 @@ Config* config_parse(char* config_file) {
 
   // DAQ
   config->ptb_exists = json_object_get_int(get_obj(json, "daq", "ptb_exists"));
+  config->muon_exists = json_object_get_int(get_obj(json, "daq", "muon_exists"));
   json_object* digitizers = get_obj(json, "daq", "digitizers");
   config->dig_ndig = json_object_array_length(digitizers);
   config->dig_mask = 0;
@@ -81,6 +82,7 @@ void config_print(const Config* c) {
   printf("*  monitor_address: %s\n", c->monitor_address);
   printf("*  monitor_port: %i\n", c->monitor_port);
   printf("*  ptb_exists: %i\n", c->ptb_exists);
+  printf("*  muon_exists: %i\n", c->muon_exists);
   printf("*  dig_ndig: %i\n", c->dig_ndig);
   printf("*  dig_mask: %x\n", c->dig_mask);
   printf("*  dig_ids: [");
