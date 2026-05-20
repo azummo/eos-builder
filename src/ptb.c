@@ -54,63 +54,43 @@ void accept_ptb(char* data) {
 
       uint64_t ts = t->timestamp + offsets.ptb_dt - offsets.ptb;
 
-      uint64_t key = ptb_key(ts, NULL);
+      uint64_t key_init = ptb_key(ts, NULL);
 
-      printf("[ptb] key: 0x%016" PRIx64 ", timestamp: 0x%016" PRIx64 ", raw timestamp: 0x%016" PRIx64 "\n",
-             (uint64_t)key,
-             (uint64_t)ts,
-             (uint64_t)t->timestamp);
+      // printf("[ptb] key: 0x%016" PRIx64 ", timestamp: 0x%016" PRIx64 ", raw timestamp: 0x%016" PRIx64 "\n",
+      //        (uint64_t)key_init,
+      //        (uint64_t)ts,
+      //        (uint64_t)t->timestamp);
 
 
-      Event* e_prev = event_at(key-1);
-      Event* e = event_at(key);
-      Event* e_next = event_at(key+1);
-
-      int e_mask = !(e_prev == NULL);
-      e_mask |= !(e == NULL) << 1;
-      e_mask |= !(e_next == NULL) << 2;
-
-      if (!e_mask) {
-        e = event_create(key);
-        pthread_mutex_lock(&e->lock);
-        memcpy((void*)(&e->ptb), (void*)t, sizeof(ptb_trigger_t));
-        e->ptb_status = 1;
-        pthread_mutex_unlock(&e->lock);
+      uint64_t key;
+      Event* e = event_acquire(key_init, &key);
+      if (!e) {
+        continue;
       }
-      else {
-        if(e_mask == 0x1) {
-          e = e_prev;
-          key -= 1;
-        }
-        else if(e_mask == 0x4){
-          e = e_next;
-          key += 1;
-        }
-        else if(e_mask != 0x2) {
-          printf("# warning, found multiple keys. Key, mask: %lu, %i\n", key, e_mask);
-          continue;
-        }
 
-        if (e->ptb_status) {
-          if (rs.source_type == AMBE) {
-            if(e->ptb.timestamp == t->timestamp - 2) {}
-            else if (e->ptb.timestamp == t->timestamp + 2) continue;
-            else {
-              printf("# collision for ptb, key %li!\n", key);
-              continue;
-            }
+      if (e->ptb_status) {
+        if (rs.source_type == AMBE) {
+          if (e->ptb.timestamp == t->timestamp - 2) {}
+          else if (e->ptb.timestamp == t->timestamp + 2) {
+            pthread_mutex_unlock(&e->lock);
+            continue;
           }
           else {
-            printf("# collision for ptb, key %li!\n", key);
+            printf("# collision for ptb, key %li!\n", (long)key);
+            pthread_mutex_unlock(&e->lock);
             continue;
           }
         }
-
-        pthread_mutex_lock(&e->lock);  // what happens if a lock is destroyed while we wait?
-        memcpy((void*)(&e->ptb), (void*)t, sizeof(ptb_trigger_t));
-        e->ptb_status = 1;
-        pthread_mutex_unlock(&e->lock);
+        else {
+          printf("# collision for ptb, key %li!\n", (long)key);
+          pthread_mutex_unlock(&e->lock);
+          continue;
+        }
       }
+
+      memcpy((void*)(&e->ptb), (void*)t, sizeof(ptb_trigger_t));
+      e->ptb_status = 1;
+      pthread_mutex_unlock(&e->lock);
 
       if (event_ready(e)) {
         record_push(&records, key, DETECTOR_EVENT, (void*)e);

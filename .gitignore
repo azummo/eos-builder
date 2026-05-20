@@ -1,6 +1,7 @@
 *.swp
 *.cdab
 *.hdf5
+*.hdf5
 bin
 build
 include

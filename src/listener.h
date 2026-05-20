@@ -46,7 +46,6 @@ typedef struct {
 
 
 void close_sockets();
-void handler(int signal);
 void die(const char *msg);
 void* listener_child(void* psock);
 void* listener(void* ptr);

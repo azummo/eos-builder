@@ -83,47 +83,23 @@ void accept_daq(char* data) {
       offsets.caen[digid] = t;
     }
 
-    uint64_t key = daq_key(t - offsets.caen[digid], NULL);
+    uint64_t key_init = daq_key(t - offsets.caen[digid], NULL);
 
-    Event* e_prev = event_at(key-1);
-    Event* e = event_at(key);
-    Event* e_next = event_at(key+1);
-
-    int e_mask = !(e_prev == NULL);
-    e_mask |= !(e == NULL) << 1;
-    e_mask |= !(e_next == NULL) << 2;
-
-    if (!e_mask) {
-      e = event_create(key);
-      pthread_mutex_lock(&e->lock);
-      make_caenevent(i, p, &e->caen[digid]);
-      e->caen_status |= (1 << digid);
-      pthread_mutex_unlock(&e->lock);
+    uint64_t key;
+    Event* e = event_acquire(key_init, &key);
+    if (!e) {
+      continue;
     }
-    else {
-      if (e_mask == 0x1) {
-        e = e_prev;
-        key -= 1;
-      }
-      else if (e_mask == 0x4) {
-        e = e_next;
-        key += 1;
-      }
-      else if (e_mask != 0x2) {
-        printf("# warning, found multiple keys. Key, mask: %lu, %u\n", key, e_mask);
-        continue;
-      }
 
-      if (e->caen_status & (1 << digid)) {
-        printf("# collision for caen, key %lu!\n", key);
-        continue;
-      }
-
-      pthread_mutex_lock(&e->lock);
-      make_caenevent(i, p, &e->caen[digid]);
-      e->caen_status |= (1 << digid);
+    if (e->caen_status & (1 << digid)) {
+      printf("# collision for caen, key %lu!\n", (unsigned long)key);
       pthread_mutex_unlock(&e->lock);
+      continue;
     }
+
+    make_caenevent(i, p, &e->caen[digid]);
+    e->caen_status |= (1 << digid);
+    pthread_mutex_unlock(&e->lock);
 
     if (event_ready(e)) {
       record_push(&records, key, DETECTOR_EVENT, (void*)e);

@@ -8,14 +8,11 @@
 #include <arpa/inet.h>
 #include <unistd.h>
 #include <pthread.h>
-#include <signal.h>
 #include <time.h>
 #include <jemalloc/jemalloc.h>
 #include <evb/config.h>
 #include <evb/listener.h>
-#include <evb/shipper.h>
 #include <evb/ds.h>
-#include <evb/hdf5_writer_bridge.h>
 #include <evb/ptb.h>
 #include <evb/daq.h>
 #include <evb/muon.h>
@@ -23,13 +20,12 @@
 
 #define NUM_THREADS 5
 
-extern Hdf5Writer* hdf5_out;
 extern Config* config;
 extern Event* events;
 extern Record* records;
 extern Record* headers;
 
-int sockfd, thread_sockfd[NUM_THREADS];
+int sockfd = -1, thread_sockfd[NUM_THREADS];
 pthread_mutex_t thread_sockfd_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 time_offsets offsets;
@@ -41,34 +37,15 @@ void die(const char* msg) {
 
 void close_sockets() {
   int i;
-  for(i=0; i<NUM_THREADS; i++)
-    if (thread_sockfd[i]) close(thread_sockfd[i]);
-  close(sockfd);
-}
-
-void handler(int signal) {
-  if(signal == SIGINT) {
-    printf("\nCaught CTRL-C (SIGINT), Exiting...\n");
-    if (event_count()) {
-      printf("Warning: exiting with non-empty event buffer\n");
+  for (i = 0; i < NUM_THREADS; i++) {
+    if (thread_sockfd[i]) {
+      close(thread_sockfd[i]);
     }
-    if (record_count(&records)) {
-      printf("Warning: exiting with non-empty output buffer\n");
-    }
-    if (record_count(&headers)) {
-      printf("Warning: exiting with non-empty header buffer\n");
-    }
-    printf("Closing sockets...\n");
-    close_sockets();
-    if (hdf5_out) {
-      printf("Closing HDF5 run file...\n");
-      hdf5_writer_close(hdf5_out);
-      hdf5_out = NULL;
-    }
-    exit(0);
   }
-  else
-    printf("\nCaught signal %i\n", signal);
+  if (sockfd >= 0) {
+    close(sockfd);
+    sockfd = -1;
+  }
 }
 
 void recv_all(int socket_handle, char* dest, int size) {
@@ -105,8 +82,6 @@ void* listener_child(void* psock) {
   int sock = *((int*) psock);
   char* packet_buffer = malloc(MAX_BUFFER_LEN);
   bzero(packet_buffer, MAX_BUFFER_LEN);
-
-  signal(SIGINT, &handler);
 
   while(1) {
     int r = recv(sock, packet_buffer, sizeof(tcp_header), 0);
@@ -212,7 +187,6 @@ void* listener(void* ptr) {
   listen(sockfd, 5);
 
   clilen = sizeof(cli_addr);
-  signal(SIGINT, &handler);
   pthread_t threads[NUM_THREADS];
   int thread_index = 0;
 
@@ -239,9 +213,19 @@ void* listener(void* ptr) {
       }
 
       thread_sockfd[slot] = newsockfd;
+      int any_other = 0;
+      for (int i = 0; i < NUM_THREADS; i++) {
+        if (i != slot && thread_sockfd[i] != 0) {
+          any_other = 1;
+          break;
+        }
+      }
       pthread_mutex_unlock(&thread_sockfd_mutex);
       printf("Spawning listener_child thread with index %i\n", slot);
-      memset(&offsets, 0, sizeof(time_offsets));
+      // Only reset baselines for the first DAQ connection; later clients share offsets.
+      if (!any_other) {
+        memset(&offsets, 0, sizeof(time_offsets));
+      }
       pthread_create(&(threads[slot]),
             NULL,
             listener_child,

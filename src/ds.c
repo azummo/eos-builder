@@ -19,22 +19,79 @@ extern pthread_mutex_t record_lock;
 
 /** Events */
 
-Event* event_create(uint64_t key) {
-  Event* e = malloc(sizeof(Event));
+static Event* event_insert_locked(uint64_t key) {
+  Event* e = calloc(1, sizeof(Event));
+
+  if (!e) {
+    return NULL;
+  }
+
+  pthread_mutex_init(&e->lock, NULL);
   e->id = key;
   e->type = DETECTOR_EVENT;
   e->caen_status = 0;
   e->ptb_status = 0;
   e->muon_status = 0;
-  if(!config->ptb_exists) {
+  if (!config->ptb_exists) {
     e->ptb.trigger_word = 1;
     e->ptb.timestamp = 0;
     e->ptb.word_type = 0;
   }
-  pthread_mutex_init(&e->lock, NULL);
   clock_gettime(CLOCK_MONOTONIC, &e->creation_time);
-  event_push(key, e);
+  HASH_ADD(hh, events, id, sizeof(uint64_t), e);
   return e;
+}
+
+Event* event_acquire(uint64_t key_init, uint64_t* key) {
+  uint64_t k_prev = key_init - 1;
+  uint64_t k_next = key_init + 1;
+  Event *e_prev, *e, *e_next, *e_out;
+  int e_mask;
+
+  pthread_mutex_lock(&events_lock);
+  HASH_FIND(hh, events, &k_prev, sizeof(uint64_t), e_prev);
+  HASH_FIND(hh, events, &key_init, sizeof(uint64_t), e);
+  HASH_FIND(hh, events, &k_next, sizeof(uint64_t), e_next);
+
+  e_mask = !(e_prev == NULL);
+  e_mask |= !(e == NULL) << 1;
+  e_mask |= !(e_next == NULL) << 2;
+
+  if (!e_mask) {
+    e_out = event_insert_locked(key_init);
+    if (e_out) {
+      *key = key_init;
+    }
+  }
+  else if (e_mask == 0x1) {
+    e_out = e_prev;
+    *key = k_prev;
+  }
+  else if (e_mask == 0x4) {
+    e_out = e_next;
+    *key = k_next;
+  }
+  else if (e_mask == 0x2) {
+    e_out = e;
+    *key = key_init;
+  }
+  else {
+    printf("# warning, found multiple keys. Key, mask: %lu, %i\n",
+           (unsigned long)key_init, e_mask);
+    e_out = NULL;
+  }
+  pthread_mutex_unlock(&events_lock);
+
+  if (!e_out) {
+    return NULL;
+  }
+  pthread_mutex_lock(&e_out->lock);
+  return e_out;
+}
+
+Event* event_create(uint64_t key_init) {
+  uint64_t key;
+  return event_acquire(key_init, &key);
 }
 
 Event* event_at(uint64_t key) {
@@ -72,10 +129,18 @@ unsigned int event_count() {
 }
 
 uint8_t event_ready(Event* s) {
-  if (!s) return false;
-  return ((s->ptb_status || !config->ptb_exists) &&
-          (s->caen_status & config->dig_mask) == config->dig_mask &&
-	  s->muon_status);
+  uint8_t ready;
+
+  if (!s) {
+    return false;
+  }
+
+  pthread_mutex_lock(&s->lock);
+  ready = ((s->ptb_status || !config->ptb_exists) &&
+           (s->caen_status & config->dig_mask) == config->dig_mask &&
+           s->muon_status);
+  pthread_mutex_unlock(&s->lock);
+  return ready;
 }
 
 /** Runs. */

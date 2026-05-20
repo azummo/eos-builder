@@ -1,13 +1,9 @@
-#ifndef __EOSBUILDER_HDF5_WRITER_BRIDGE__
-#define __EOSBUILDER_HDF5_WRITER_BRIDGE__
+#ifndef __EOSBUILDER_WRITER__
+#define __EOSBUILDER_WRITER__
 
 #include <evb/ds.h>
 
-#ifdef __cplusplus
-extern "C" {
-#endif
-
-/** Opaque handle wrapping the C++ HDF5 writer (same layout as cdab_to_hdf5). */
+/** Opaque handle wrapping the HDF5 writer (same layout as cdab_to_hdf5). */
 typedef struct Hdf5Writer Hdf5Writer;
 
 /**
@@ -21,9 +17,5 @@ void hdf5_writer_append_event(Hdf5Writer* w, const Event* e);
 
 /** Flush buffers and close the HDF5 file. */
 void hdf5_writer_close(Hdf5Writer* w);
-
-#ifdef __cplusplus
-}
-#endif
 
 #endif

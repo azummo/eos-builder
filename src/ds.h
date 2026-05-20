@@ -101,8 +101,12 @@ typedef struct {
   UT_hash_handle hh;
 } Event;
 
-// Create a new event in the hash and return it
+// Create a new event in the hash and return it (event lock held).
 Event* event_create(uint64_t key);
+
+// Find or create the event bucket for key_init (neighbor-aware); event lock held.
+// *key is the hash key actually used (key_init, key_init-1, or key_init+1).
+Event* event_acquire(uint64_t key_init, uint64_t* key);
 
 // Get the event for a key
 Event* event_at(uint64_t key);

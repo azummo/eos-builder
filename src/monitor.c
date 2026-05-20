@@ -26,15 +26,11 @@ extern uint32_t bytes_written;
 extern uint32_t events_written;
 extern char filename[100];
 
-void handler(int signal);
-
 float timediff(struct timespec t1, struct timespec t2) {
   return t2.tv_sec - t1.tv_sec + 1e-9 * (t2.tv_nsec - t1.tv_nsec);
 }
 
 void* monitor(void* ptr) {
-  signal(SIGINT, &handler);
-
   struct timespec tw_n, tw_l;
   clock_gettime(CLOCK_MONOTONIC, &tw_l);
   clock_gettime(CLOCK_MONOTONIC, &tw_n);
@@ -54,7 +50,7 @@ void* monitor(void* ptr) {
     // Event check
     int nstale = 0;
     for (Event* e=events; e!=NULL; e=e->hh.next) {
-      if (timediff(e->creation_time, tw_n) > 5 && !event_ready(e)) {
+      if (timediff(e->creation_time, tw_n) > 10 && !event_ready(e)) {
         nstale++;
         //printf("# stale key %li (ptb %i, caen %i)\n", e->id, e->ptb_status, e->caen_status);
         record_push(&records, e->id, DETECTOR_EVENT, (void*)e);

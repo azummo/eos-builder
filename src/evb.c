@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <errno.h>
 #include <pthread.h>
 #include <jemalloc/jemalloc.h>
 #include <evb/config.h>
@@ -28,6 +29,30 @@ Record* headers = NULL;
 pthread_mutex_t record_lock;
 pthread_mutex_t events_lock;
 
+static sigset_t evb_sigint_set;
+
+static void* evb_sigwait_thread(void* arg) {
+  (void)arg;
+  for (;;) {
+    int sig = 0;
+    int err = sigwait(&evb_sigint_set, &sig);
+    if (err != 0) {
+      fprintf(stderr, "sigwait: %s\n", strerror(err));
+      continue;
+    }
+    if (sig == SIGINT) {
+      printf("\nCaught SIGINT, stopping shipper and flushing HDF5...\n");
+      fflush(stdout);
+      evb_shutdown_requested = 1;
+      pthread_join(evb_shipper_thread, NULL);
+      shipper_close_hdf5_for_shutdown();
+      close_sockets();
+      exit(0);
+    }
+  }
+  return NULL;
+}
+
 int main(int argc, char* argv[]) {
     printf("* eos-builder\n");
 
@@ -43,6 +68,20 @@ int main(int argc, char* argv[]) {
     pthread_mutex_init(&record_lock, NULL);
     pthread_mutex_init(&events_lock, NULL);
 
+    sigemptyset(&evb_sigint_set);
+    sigaddset(&evb_sigint_set, SIGINT);
+    if (pthread_sigmask(SIG_BLOCK, &evb_sigint_set, NULL) != 0) {
+      perror("pthread_sigmask(SIGINT)");
+      exit(1);
+    }
+
+    pthread_t tsigwait;
+    if (pthread_create(&tsigwait, NULL, evb_sigwait_thread, NULL) != 0) {
+      perror("pthread_create(sigwait)");
+      exit(1);
+    }
+    pthread_detach(tsigwait);
+
     // fake RunStart for testing
     RunStart* rhdr = (RunStart*) malloc(sizeof(RunStart));
     rhdr->type = RUN_START;
@@ -53,14 +92,13 @@ int main(int argc, char* argv[]) {
     // launch listener (input), shipper (output), monitor threads
     pthread_t tlistener;
     pthread_create(&tlistener, NULL, listener, (void*)&config->evb_port);
-    pthread_t tshipper;
-    pthread_create(&tshipper, NULL, shipper, NULL);
+    pthread_create(&evb_shipper_thread, NULL, shipper, NULL);
     pthread_t tmonitor;
     pthread_create(&tmonitor, NULL, monitor, NULL);
 
     // wait for threads to join before exiting
     pthread_join(tlistener, NULL);
-    pthread_join(tshipper, NULL);
+    pthread_join(evb_shipper_thread, NULL);
     pthread_join(tmonitor, NULL);
 
     return 0;

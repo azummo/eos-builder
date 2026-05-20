@@ -50,7 +50,6 @@ void accept_muon(char* data) {
       break;
     }
 
-    if(p->events[i].data[0] == 0) continue;
     uint64_t abs_t = p->events[i].data[0] & 0x7fffffffffffff;
 //    printf("Muon absolute timestamp: 0x%016" PRIx64 "\n", abs_t);
     // Baseline first, then run-relative time (same order as PTB: ts after offsets.ptb is set).
@@ -62,64 +61,34 @@ void accept_muon(char* data) {
 
 
 
-    uint64_t key = muon_key(t, NULL);
+    uint64_t key_init = muon_key(t, NULL);
 
-    // Print out the timestamp and each data word as uint64_t
+    // printf("[muon] key: 0x%016" PRIx64 ", timestamp: 0x%016" PRIx64 ", raw timestamp: 0x%016" PRIx64 ", data: [0x%016" PRIx64 ", 0x%016" PRIx64 ", 0x%016" PRIx64 "]\n",
+    //         key_init,
+    //         (uint64_t)t,
+    //         (uint64_t)abs_t,
+    //         (uint64_t)p->events[i].data[0],
+    //         (uint64_t)p->events[i].data[1],
+    //         (uint64_t)p->events[i].data[2]);
 
-    printf("[muon] key: 0x%016" PRIx64 ", timestamp: 0x%016" PRIx64 ", raw timestamp: 0x%016" PRIx64 ", data: [0x%016" PRIx64 ", 0x%016" PRIx64 ", 0x%016" PRIx64 "]\n",
-            key,
-            (uint64_t)t,
-            (uint64_t)abs_t,
-            (uint64_t)p->events[i].data[0],
-            (uint64_t)p->events[i].data[1],
-            (uint64_t)p->events[i].data[2]);
-
-    Event* e_prev = event_at(key-1);
-    Event* e = event_at(key);
-    Event* e_next = event_at(key+1);
-
-    int e_mask = !(e_prev == NULL);
-    e_mask |= !(e == NULL) << 1;
-    e_mask |= !(e_next == NULL) << 2;
-
-    if (!e_mask) {
-      e = event_create(key);
-      pthread_mutex_lock(&e->lock);
-      // Populate muon data for this event
-      e->muon.timestamp = t;
-      e->muon.data[0] = p->events[i].data[0];
-      e->muon.data[1] = p->events[i].data[1];
-      e->muon.data[2] = p->events[i].data[2];
-      e->muon_status = 1;
-      pthread_mutex_unlock(&e->lock);
+    uint64_t key;
+    Event* e = event_acquire(key_init, &key);
+    if (!e) {
+      continue;
     }
-    else {
-      if (e_mask == 0x1) {
-        e = e_prev;
-        key -= 1;
-      }
-      else if (e_mask == 0x4) {
-        e = e_next;
-        key += 1;
-      }
-      else if (e_mask != 0x2) {
-        printf("# warning, found multiple keys. Key, mask: %lu, %i\n", key, e_mask);
-        continue;
-      }
 
-      if (e->muon_status) {
-        printf("# collision for muon, key %lu!\n", key);
-        continue;
-      }
-
-      pthread_mutex_lock(&e->lock);
-      e->muon.timestamp = t;
-      e->muon.data[0] = p->events[i].data[0];
-      e->muon.data[1] = p->events[i].data[1];
-      e->muon.data[2] = p->events[i].data[2];
-      e->muon_status = 1;
+    if (e->muon_status) {
+      printf("# collision for muon, key %lu!\n", (unsigned long)key);
       pthread_mutex_unlock(&e->lock);
+      continue;
     }
+
+    e->muon.timestamp = t;
+    e->muon.data[0] = p->events[i].data[0];
+    e->muon.data[1] = p->events[i].data[1];
+    e->muon.data[2] = p->events[i].data[2];
+    e->muon_status = 1;
+    pthread_mutex_unlock(&e->lock);
 
     if (event_ready(e)) {
       record_push(&records, key, DETECTOR_EVENT, (void*)e);

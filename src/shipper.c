@@ -20,7 +20,7 @@
 #include <evb/config.h>
 #include <evb/shipper.h>
 #include <evb/ds.h>
-#include <evb/hdf5_writer_bridge.h>
+#include <evb/writer.h>
 #include <evb/version.h>
 
 extern Config* config;
@@ -35,7 +35,10 @@ uint32_t events_written;
 
 int ninactive;
 
-void handler(int signal);
+volatile sig_atomic_t evb_shutdown_requested = 0;
+pthread_t evb_shipper_thread;
+
+static pthread_mutex_t hdf5_out_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 char fileid[250] = "";
 char filename[270] = "";
@@ -43,6 +46,17 @@ Hdf5Writer* hdf5_out = NULL;
 
 RunStart rs;
 RunEnd re;
+
+void shipper_close_hdf5_for_shutdown(void) {
+  pthread_mutex_lock(&hdf5_out_mutex);
+  if (hdf5_out) {
+    printf("Flushing and closing HDF5 output...\n");
+    fflush(stdout);
+    hdf5_writer_close(hdf5_out);
+    hdf5_out = NULL;
+  }
+  pthread_mutex_unlock(&hdf5_out_mutex);
+}
 
 void send_all(int socket_handle, char* data, int size) {
   int total = 0;
@@ -70,7 +84,7 @@ void* shipper(void* ptr) {
   //printf("> Run %i, key %i => %s\n", run_id, start_key, filename);
   //outfile = fopen(filename, "wb+");
 
-  // Connect to a monitor
+  // Connect to a monitor (optional; continue without it if unavailable)
   struct addrinfo hints, *res;
   int sockfd = -1;
   if (strcmp(config->monitor_address, "") != 0) {
@@ -79,20 +93,33 @@ void* shipper(void* ptr) {
     hints.ai_socktype = SOCK_STREAM;
     char portno[50];
     snprintf(portno, 50, "%i", config->monitor_port);
-    assert(getaddrinfo(config->monitor_address, portno, &hints, &res) == 0);
-    sockfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
-    assert(sockfd != -1);
-    int r = connect(sockfd, res->ai_addr, res->ai_addrlen);
-    if (r == -1) {
-      printf("# error connecting to monitor %s:%i\n",
-             config->monitor_address, config->monitor_port);
+    int gai = getaddrinfo(config->monitor_address, portno, &hints, &res);
+    if (gai != 0) {
+      printf("# warning: monitor unavailable (%s:%i): %s\n",
+             config->monitor_address, config->monitor_port,
+             gai_strerror(gai));
     }
-    assert(r != -1);
-    printf("* connected to monitor %s:%i\n",
-           config->monitor_address, config->monitor_port);
+    else {
+      sockfd = socket(res->ai_family, res->ai_socktype, res->ai_protocol);
+      if (sockfd == -1) {
+        perror("# warning: monitor socket");
+      }
+      else {
+        int r = connect(sockfd, res->ai_addr, res->ai_addrlen);
+        if (r == -1) {
+          perror("# warning: monitor connect");
+          close(sockfd);
+          sockfd = -1;
+        }
+        else {
+          printf("* connected to monitor %s:%i\n",
+                 config->monitor_address, config->monitor_port);
+        }
+      }
+      freeaddrinfo(res);
+    }
   }
 
-  signal(SIGINT, &handler);
   int run_number = 0;
   int subrun_number = 0;
   Record* r;
@@ -100,7 +127,7 @@ void* shipper(void* ptr) {
   uint64_t h_key = -1;
   uint64_t e_key = -1;
 
-  while (1) {
+  while (!evb_shutdown_requested) {
     if(!end_run) h_key = record_next(&headers);
     e_key = record_next(&records);
 
@@ -117,11 +144,13 @@ void* shipper(void* ptr) {
         run_number = rs.run_number;
         subrun_number = 0;
 
+        pthread_mutex_lock(&hdf5_out_mutex);
         if (hdf5_out) {
           printf("# new run %i started with run active.\n", run_number);
           hdf5_writer_close(hdf5_out);
           hdf5_out = NULL;
         }
+        pthread_mutex_unlock(&hdf5_out_mutex);
         struct stat sb;
         if (stat(rs.outdir, &sb) == 0 && S_ISDIR(sb.st_mode)){
           sprintf(fileid, "%seos_run_%06i", rs.outdir, run_number);
@@ -133,10 +162,12 @@ void* shipper(void* ptr) {
         }
         sprintf(filename, "%s_%03i.hdf5", fileid, subrun_number);
         printf("> Start run %i, key %li => %s\n", run_number, h_key, filename);
+        pthread_mutex_lock(&hdf5_out_mutex);
         hdf5_out = hdf5_writer_open(filename, &rs);
         if (!hdf5_out) {
           printf("# error: could not open HDF5 writer for %s\n", filename);
         }
+        pthread_mutex_unlock(&hdf5_out_mutex);
       }
       else if (r && r->type == RUN_END && h_key >= e_key) {
         end_run = true;
@@ -144,6 +175,7 @@ void* shipper(void* ptr) {
       else if (r && r->type == RUN_END && (h_key < e_key || e_key == -1)) {
         RunEnd* run_end = (RunEnd*) r->data;
         re = *run_end;
+        pthread_mutex_lock(&hdf5_out_mutex);
         if (hdf5_out) {
           printf("< End run %i, key %li => %s\n", run_number, h_key, filename);
           hdf5_writer_close(hdf5_out);
@@ -152,6 +184,7 @@ void* shipper(void* ptr) {
           printf("> Finished HDF5 subrun %i\n", subrun_number);
 	  end_run = false;
         }
+        pthread_mutex_unlock(&hdf5_out_mutex);
       }
     }
 
@@ -175,48 +208,32 @@ void* shipper(void* ptr) {
         continue;
       }
 
-    if (!hdf5_out) {
-      ninactive++;
-/*
-      printf("# events received with no run active, key %li.\n", e_key);
-      uuid_t uuid;
-      char suuid[400];
-      uuid_generate(uuid);
-      uuid_unparse(uuid, suuid);
-      snprintf(filename, 500, "default_%s.cdab", suuid);
-      printf("> Default run %s, key %li => %s\n", uuid, e_key, filename);
-*/
-      free(e);
-      continue;
-    }
-
       if (!event_ready(e)) {
         printf("# write partial key %li (ptb %i, caen %i, muon %i)\n",
                e->id, e->ptb_status, e->caen_status, e->muon_status);
       }
-      else {
-        printf("# writing full key %li (ptb %i, caen %i, muon %i)\n",
-               e->id, e->ptb_status, e->caen_status, e->muon_status);
+      // else {
+      //   printf("# writing full key %li (ptb %i, caen %i, muon %i)\n",
+      //          e->id, e->ptb_status, e->caen_status, e->muon_status);
+      // }
+
+      pthread_mutex_lock(&hdf5_out_mutex);
+      if (!hdf5_out) {
+        pthread_mutex_unlock(&hdf5_out_mutex);
+        ninactive++;
+        free(e);
+        continue;
       }
 
-      if (hdf5_out) {
-        hdf5_writer_append_event(hdf5_out, e);
-      }
+      hdf5_writer_append_event(hdf5_out, e);
+      pthread_mutex_unlock(&hdf5_out_mutex);
+
       bytes_written += sizeof(Event) + sizeof(CDABHeader);
       file_gigabytes_written += (double)(sizeof(Event) + sizeof(CDABHeader))/1e9;
       events_written++;
 
-      if (sockfd > -1) {
-        CDABHeader cdh;
-        cdh.record_type = DETECTOR_EVENT;
-        cdh.size = sizeof(Event);
-        send_all(sockfd, (char*) &cdh, sizeof(CDABHeader));
-        send_all(sockfd, (char*) e, sizeof(Event));
-      }
-
-      free(e);
-
       if (file_gigabytes_written > config->max_file_size) {
+        pthread_mutex_lock(&hdf5_out_mutex);
         subrun_number++;
         sprintf(filename, "%s_%03i.hdf5", fileid, subrun_number);
         if (hdf5_out) {
@@ -227,15 +244,26 @@ void* shipper(void* ptr) {
         if (!hdf5_out) {
           printf("# error: could not open HDF5 writer for %s\n", filename);
         }
-
-	printf("> Start subrun %i => %s\n", subrun_number, filename);
+        printf("> Start subrun %i => %s\n", subrun_number, filename);
         file_gigabytes_written = 0;
+        pthread_mutex_unlock(&hdf5_out_mutex);
       }
+
+      if (sockfd > -1) {
+        CDABHeader cdh;
+        cdh.record_type = DETECTOR_EVENT;
+        cdh.size = sizeof(Event);
+        send_all(sockfd, (char*) &cdh, sizeof(CDABHeader));
+        send_all(sockfd, (char*) e, sizeof(Event));
+      }
+
+      free(e);
     }
 
     else {
       printf("# popped unknown record type %i\n", r->type);
     }
   }
+  return NULL;
 }
 
