@@ -50,7 +50,7 @@ void* monitor(void* ptr) {
     // Event check
     int nstale = 0;
     for (Event* e=events; e!=NULL; e=e->hh.next) {
-      if (timediff(e->creation_time, tw_n) > 10 && !event_ready(e)) {
+      if (timediff(e->creation_time, tw_n) > 5 && !event_ready(e)) {
         nstale++;
         //printf("# stale key %li (ptb %i, caen %i)\n", e->id, e->ptb_status, e->caen_status);
         record_push(&records, e->id, DETECTOR_EVENT, (void*)e);
