@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdbool.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,7 +30,6 @@ extern Record* headers;
 extern pthread_mutex_t record_lock;
 
 uint32_t bytes_written;
-double file_gigabytes_written;
 uint32_t events_written;
 
 int ninactive;
@@ -37,9 +37,27 @@ int ninactive;
 void handler(int signal);
 
 char fileid[250] = "";
-char filename[270] = "";
-char convert_command[500] = "";
-FILE* outfile;
+char filename[700] = "";  // Status line: may name both open files
+
+/**
+ * @struct Subrun
+ *
+ * One open output file and the range of keys it accepts.
+ */
+typedef struct {
+  FILE* fp;  //!< Open file handle, or NULL if not in use
+  char name[300];  //!< File name
+  int subrun;  //!< Subrun number
+  uint64_t low_key;  //!< Lowest key belonging to this subrun
+  uint64_t high_key;  //!< Highest key written to this file so far
+  double filesize_gb;  //!< Data written to this file in GB
+  struct timespec superseded;  //!< When the file became prev
+} Subrun;
+
+Subrun cur;  //!< Current subrun, accepts keys >= cur.low_key
+Subrun prev;  //!< Previous subrun, accepting keys < cur.low_key
+
+int nstraggler;  //!< Events written to the wrong subrun
 
 RunStart rs;
 RunEnd re;
@@ -65,28 +83,96 @@ void send_all(int socket_handle, char* data, int size) {
 void *convert_function(void *arg) {
     char *command = (char *)arg;
     system(command);
+    free(command);
     return NULL;
 }
 
 void convert_cdab(char* fileid, int last_subrun_number) {
  pthread_t convert_thread_id;
- sprintf(convert_command,"%s %s_%03i.cdab %s_%03i.hdf5", config->converter,
-         fileid, last_subrun_number, fileid, last_subrun_number);
- int result = pthread_create(&convert_thread_id, NULL, convert_function, convert_command);
+ char* command = (char*) malloc(600);
+ snprintf(command, 600, "%s %s_%03i.cdab %s_%03i.hdf5", config->converter,
+          fileid, last_subrun_number, fileid, last_subrun_number);
+ int result = pthread_create(&convert_thread_id, NULL, convert_function, command);
  if (result != 0) {
    perror("pthread_create failed");
+   free(command);
+   return;
  }
   pthread_detach(convert_thread_id);
 }
 
-void* shipper(void* ptr) {
-  outfile = NULL;
-  //int run_id = -1;
-  //int start_key = 0;
+// Print all open files in the status line
+void subrun_status() {
+  if (prev.fp) snprintf(filename, sizeof(filename), "%s (+%s)", cur.name, prev.name);
+  else if (cur.fp) snprintf(filename, sizeof(filename), "%s", cur.name);
+  else snprintf(filename, sizeof(filename), "NO RUN ACTIVE");
+}
 
-  //sprintf(filename, "run_%i.cdab", 0);
-  //printf("> Run %i, key %i => %s\n", run_id, start_key, filename);
-  //outfile = fopen(filename, "wb+");
+// Open a subrun file and write its RunStart header
+void subrun_open(Subrun* s, int subrun_number, uint64_t low_key) {
+  memset(s, 0, sizeof(Subrun));
+  s->subrun = subrun_number;
+  s->low_key = low_key;
+  snprintf(s->name, sizeof(s->name), "%s_%03i.cdab", fileid, subrun_number);
+  s->fp = fopen(s->name, "wb+");
+  if (!s->fp) {
+    perror("ERROR: could not open subrun file");
+    return;
+  }
+
+  CDABHeader cdh;
+  cdh.record_type = RUN_START;
+  cdh.size = sizeof(RunStart);
+  fwrite(&cdh, sizeof(CDABHeader), 1, s->fp);
+  fwrite(&rs, sizeof(RunStart), 1, s->fp);
+  subrun_status();
+}
+
+// Close a subrun file and hand it to the converter
+void subrun_close(Subrun* s) {
+  if (!s->fp) return;
+  fclose(s->fp);
+  printf("> Processing subrun %i\n", s->subrun);
+  convert_cdab(fileid, s->subrun);
+  memset(s, 0, sizeof(Subrun));
+  subrun_status();
+}
+
+// Checks if it is no longer possible for more events to arrive
+bool keys_drained(struct timespec since, uint64_t boundary) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  // Wait until the hold period has expired
+  if (timediff(since, now) < config->subrun_hold) return false;
+  // Check for remaining events in the queue
+  if (event_min_key() < boundary) return false;
+  // Check for remaining events in the record hash table
+  uint64_t rk = record_next(&records);
+  if (rk != NO_KEY && rk < boundary) return false;
+  return true;
+}
+
+// Retire the previous subrun once all events have been written
+void subrun_retire() {
+  if (!prev.fp) return;
+  if (!keys_drained(prev.superseded, cur.low_key)) return;
+  printf("< Closed subrun %i => %s\n", prev.subrun, prev.name);
+  subrun_close(&prev);
+}
+
+// Flush every open output file (for SIGINT)
+void shipper_close_all() {
+  if (prev.fp) fclose(prev.fp);
+  if (cur.fp) fclose(cur.fp);
+  memset(&prev, 0, sizeof(Subrun));
+  memset(&cur, 0, sizeof(Subrun));
+  subrun_status();
+}
+
+void* shipper(void* ptr) {
+  memset(&cur, 0, sizeof(Subrun));
+  memset(&prev, 0, sizeof(Subrun));
+  subrun_status();
 
   // Connect to a monitor
   struct addrinfo hints, *res;
@@ -112,18 +198,22 @@ void* shipper(void* ptr) {
 
   signal(SIGINT, &handler);
   int run_number = 0;
-  int subrun_number = 0;
   Record* r;
   bool end_run = false;
-  uint64_t h_key = -1;
-  uint64_t e_key = -1;
+  bool end_run_held = false;
+  struct timespec end_run_seen;
+  uint64_t h_key = NO_KEY;
+  uint64_t e_key = NO_KEY;
 
   while (1) {
+    // Always check if the subrun can be retired, even if no new events have arrived
+    subrun_retire();
+
     if(!end_run) h_key = record_next(&headers);
     e_key = record_next(&records);
 
     // Handle run start/stop
-    if (h_key != -1) {
+    if (h_key != NO_KEY) {
       if(!end_run) r = record_pop(&headers, h_key);
 
       if (r && r->type == RUN_START && h_key <= e_key) {
@@ -133,58 +223,74 @@ void* shipper(void* ptr) {
         rs.version_minor = VERSION_MINOR;
         rs.version_patch = VERSION_PATCH;
         run_number = rs.run_number;
-        subrun_number = 0;
 
-        if (outfile) {
-          printf("# new run %i started with run active.\n", run_number);
-          fclose(outfile);
-          outfile = NULL;
+        if (cur.fp || prev.fp) {
+          // The RUN_START header arrived before the previous run ended
+          // We are forced to close the previous subruns and write the
+          // remaining events into the new run with a warning.
+          unsigned int queued = record_count(&records) + event_count();
+          printf("# new run %i started with run active: %u queued events "
+                 "will be written to run %i\n",
+                 run_number, queued, run_number);
+          // Close and process the previous subruns
+          subrun_close(&prev);
+          subrun_close(&cur);
         }
         struct stat sb;
         if (stat(rs.outdir, &sb) == 0 && S_ISDIR(sb.st_mode)){
-          sprintf(fileid, "%seos_run_%06i", rs.outdir, run_number);
+          snprintf(fileid, sizeof(fileid), "%seos_run_%06i", rs.outdir, run_number);
         }
-	else {
+        else {
           printf("Output directory %s does not exist\n", rs.outdir);
-	  printf("Outputting to current directory\n");
-          sprintf(fileid, "eos_run_%06i", run_number);
+          printf("Outputting to current directory\n");
+          snprintf(fileid, sizeof(fileid), "eos_run_%06i", run_number);
         }
-        sprintf(filename, "%s_%03i.cdab", fileid, subrun_number);
-        printf("> Start run %i, key %li => %s\n", run_number, h_key, filename);
-        outfile = fopen(filename, "wb+");
-
-        CDABHeader cdh;
-        cdh.record_type = RUN_START;
-        cdh.size = sizeof(RunStart);
-        fwrite(&cdh, sizeof(CDABHeader), 1, outfile);
-        fwrite(&rs, sizeof(RunStart), 1, outfile);
+        subrun_open(&cur, 0, 0);
+        printf("> Start run %i, key %li => %s\n", run_number, h_key, cur.name);
       }
       else if (r && r->type == RUN_END && h_key >= e_key) {
         end_run = true;
       }
-      else if (r && r->type == RUN_END && (h_key < e_key || e_key == -1)) {
-        RunEnd* run_end = (RunEnd*) r->data;
-        re = *run_end;
-        if (outfile) {
+      else if (r && r->type == RUN_END && (h_key < e_key || e_key == NO_KEY)) {
+        if (cur.fp) {
+          // Hold the final file open for the same hold period a subrun rollover gets
+          if (!end_run_held) {
+            // Save the RunEnd header to write out to the file last
+            re = *(RunEnd*) r->data;
+            clock_gettime(CLOCK_MONOTONIC, &end_run_seen);
+            end_run_held = true;
+            end_run = true;
+            printf("< End run %i, key %li, holding %s for %0.1f s\n",
+                   run_number, h_key, cur.name, config->subrun_hold);
+          }
 
-          CDABHeader cdh;
-          cdh.record_type = RUN_END;
-          cdh.size = sizeof(RunEnd);
-          fwrite(&cdh, sizeof(CDABHeader), 1, outfile);
-          fwrite(&re, sizeof(RunEnd), 1, outfile);
+          struct timespec now;
+          clock_gettime(CLOCK_MONOTONIC, &now);
+          // Close file after extended hold period, even if data is still arriving
+          bool overdue = timediff(end_run_seen, now) > 4 * config->subrun_hold;
+          if (overdue) {
+            printf("# run %i still receiving data %0.1f s after run end, "
+                   "closing anyway\n", run_number, timediff(end_run_seen, now));
+          }
 
-          printf("< End run %i, key %li => %s\n", run_number, h_key, filename);
-          fclose(outfile);
-          outfile = NULL;
-          sprintf(filename,"NO RUN ACTIVE");
-          printf("> Processing subrun %i\n", subrun_number);
-          convert_cdab(fileid, subrun_number);
-	  end_run = false;
+          if (overdue || keys_drained(end_run_seen, NO_KEY)) {
+            CDABHeader cdh;
+            cdh.record_type = RUN_END;
+            cdh.size = sizeof(RunEnd);
+            fwrite(&cdh, sizeof(CDABHeader), 1, cur.fp);
+            fwrite(&re, sizeof(RunEnd), 1, cur.fp);
+
+            printf("< End run %i, key %li => %s\n", run_number, h_key, cur.name);
+            subrun_close(&prev);
+            subrun_close(&cur);
+            end_run = false;
+            end_run_held = false;
+          }
         }
       }
     }
 
-    if (e_key == -1) {
+    if (e_key == NO_KEY) {
       usleep(100);
       continue;
     }
@@ -204,20 +310,11 @@ void* shipper(void* ptr) {
         continue;
       }
 
-    if (!outfile) {
-      ninactive++;
-/*
-      printf("# events received with no run active, key %li.\n", e_key);
-      uuid_t uuid;
-      char suuid[400];
-      uuid_generate(uuid);
-      uuid_unparse(uuid, suuid);
-      snprintf(filename, 500, "default_%s.cdab", suuid);
-      printf("> Default run %s, key %li => %s\n", uuid, e_key, filename);
-*/
-      free(e);
-      continue;
-    }
+      if (!cur.fp) {
+        ninactive++;
+        free(e);
+        continue;
+      }
 
       if (!event_ready(e)) {
         printf("# write partial key %li (ptb %i, caen %i, muon %i)\n",
@@ -231,10 +328,23 @@ void* shipper(void* ptr) {
       CDABHeader cdh;
       cdh.record_type = DETECTOR_EVENT;
       cdh.size = sizeof(Event);
-      fwrite(&cdh, sizeof(CDABHeader), 1, outfile);
-      fwrite(e, sizeof(Event), 1, outfile);
+
+      // Route each event to the correct subrun file
+      Subrun* dest = (prev.fp && e->id < cur.low_key) ? &prev : &cur;
+      if (e->id < dest->low_key) {
+        // The subrun this key belongs to has already been written out.
+        // Write it to the current subrun, and print a warning.
+        nstraggler++;
+        printf("# straggler key %li below subrun %i start %li. Increase "
+               "builder.subrun_hold, or builder.max_file_size\n",
+               e->id, dest->subrun, dest->low_key);
+      }
+
+      fwrite(&cdh, sizeof(CDABHeader), 1, dest->fp);
+      fwrite(e, sizeof(Event), 1, dest->fp);
+      if (e->id > dest->high_key) dest->high_key = e->id;
+      dest->filesize_gb += (double)(sizeof(Event) + sizeof(CDABHeader))/1e9;
       bytes_written += sizeof(Event) + sizeof(CDABHeader);
-      file_gigabytes_written += (double)(sizeof(Event) + sizeof(CDABHeader))/1e9;
       events_written++;
 
       if (sockfd > -1) {
@@ -244,24 +354,17 @@ void* shipper(void* ptr) {
 
       free(e);
 
-      if (file_gigabytes_written > config->max_file_size) {
-        int last_subrun_number = subrun_number;
-        subrun_number++;
-        sprintf(filename, "%s_%03i.cdab", fileid, subrun_number);
-	fclose(outfile);
-        outfile = fopen(filename, "wb+");
-
-        CDABHeader cdh;
-        cdh.record_type = RUN_START;
-        cdh.size = sizeof(RunStart);
-        fwrite(&cdh, sizeof(CDABHeader), 1, outfile);
-        fwrite(&rs, sizeof(RunStart), 1, outfile);
-
-	printf("> Start subrun %i => %s\n", subrun_number, filename);
-        file_gigabytes_written = 0;
-
-        printf("> Processing subrun %i\n", last_subrun_number);
-        convert_cdab(fileid, last_subrun_number);
+      if (cur.filesize_gb > config->max_file_size) {
+        if (prev.fp) {
+          printf("# subrun %i rolled over with subrun %i still draining\n",
+                 cur.subrun, prev.subrun);
+          subrun_close(&prev);
+        }
+        prev = cur;
+        clock_gettime(CLOCK_MONOTONIC, &prev.superseded);
+        subrun_open(&cur, prev.subrun + 1, prev.high_key + 1);
+        printf("> Start subrun %i => %s (subrun %i draining, keys < %li)\n",
+               cur.subrun, cur.name, prev.subrun, cur.low_key);
       }
     }
 

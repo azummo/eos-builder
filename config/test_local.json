@@ -1,0 +1,22 @@
+{
+  "builder": {
+    "output_dir": "/tmp/evb_test/",
+    "max_file_size": 1.0,
+    "subrun_hold": 5.0,
+    "slice": 4,
+    "ptb_clk": 2,
+    "muon_clk": 2
+  },
+  "network": {
+    "port": 9876
+  },
+  "monitor": {
+    "address": "",
+    "port": 3491
+  },
+  "daq": {
+    "ptb_exists": 1,
+    "muon_exists": 1,
+    "digitizers": ["19858"]
+  }
+}

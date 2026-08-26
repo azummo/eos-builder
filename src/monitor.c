@@ -21,16 +21,13 @@ extern Record* records;
 extern Record* headers;
 extern pthread_mutex_t record_lock;
 extern int ninactive;
+extern int nstraggler;
 
 extern uint32_t bytes_written;
 extern uint32_t events_written;
-extern char filename[100];
+extern char filename[700];
 
 void handler(int signal);
-
-float timediff(struct timespec t1, struct timespec t2) {
-  return t2.tv_sec - t1.tv_sec + 1e-9 * (t2.tv_nsec - t1.tv_nsec);
-}
 
 void* monitor(void* ptr) {
   signal(SIGINT, &handler);
@@ -68,6 +65,13 @@ void* monitor(void* ptr) {
     }
 
     printf(", w %i/%1.2fHz/%1.2fkBps => %s\n", evt, erate, wrate/1000, filename);
+
+    if (nstraggler > 0) {
+      printf("%i events landed in the wrong subrun file! Increase "
+             "builder.subrun_hold, or builder.max_file_size if subruns are "
+             "rolling over faster than events can drain\n", nstraggler);
+      nstraggler = 0;
+    }
 
     if (ninactive > 0) {
       printf("Recieved %i events with no run active! Data will be lost!\n", ninactive);

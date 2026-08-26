@@ -18,5 +18,8 @@ void* shipper(void* ptr);
 // Send a whole packet, for a known size.
 void send_all(int socket_handle, char* data, int size);
 
+// Flush and close every open output file, for the signal handler
+void shipper_close_all();
+
 #endif
 

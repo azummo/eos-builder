@@ -22,7 +22,6 @@
 
 #define NUM_THREADS 5
 
-extern FILE* outfile;
 extern Config* config;
 extern Event* events;
 extern Record* records;
@@ -59,10 +58,8 @@ void handler(int signal) {
     }
     printf("Closing sockets...\n");
     close_sockets();
-    if (outfile) {
-      printf("Closing run file...\n");
-      fclose(outfile);
-    }
+    printf("Closing run files...\n");
+    shipper_close_all();
     exit(0);
   }
   else

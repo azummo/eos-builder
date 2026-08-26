@@ -19,6 +19,11 @@
 
 #define NDIGITIZERS 17
 
+#define NO_KEY ((uint64_t)-1)
+
+// Seconds elapsed between two monotonic clock readings
+float timediff(struct timespec t1, struct timespec t2);
+
 /** Output record types. */
 typedef enum {
   EMPTY = 0,
@@ -118,6 +123,9 @@ void event_list();
 
 // Return a count of the queue size
 unsigned int event_count();
+
+// Return the smallest key in the event hash, or NO_KEY when empty
+uint64_t event_min_key();
 
 // Check whether all components of an event are populated
 uint8_t event_ready(Event* s);

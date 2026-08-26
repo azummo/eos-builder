@@ -17,6 +17,10 @@ extern time_offsets offsets;
 extern pthread_mutex_t events_lock;
 extern pthread_mutex_t record_lock;
 
+float timediff(struct timespec t1, struct timespec t2) {
+  return t2.tv_sec - t1.tv_sec + 1e-9 * (t2.tv_nsec - t1.tv_nsec);
+}
+
 /** Events */
 
 Event* event_create(uint64_t key) {
@@ -69,6 +73,16 @@ void event_list() {
 
 unsigned int event_count() {
   return HASH_COUNT(events);
+}
+
+uint64_t event_min_key() {
+  uint64_t min = NO_KEY;
+  pthread_mutex_lock(&events_lock);
+  for (Event* e=events; e!=NULL; e=e->hh.next) {
+    if (e->id < min) min = e->id;
+  }
+  pthread_mutex_unlock(&events_lock);
+  return min;
 }
 
 uint8_t event_ready(Event* s) {
@@ -134,7 +148,7 @@ int64_t record_by_id(const Record* a, const Record* b) {
 }
 
 uint64_t record_next(Record** rec) {
-  if (record_count(rec) == 0) return -1;
+  if (record_count(rec) == 0) return NO_KEY;
   pthread_mutex_lock(&record_lock);
   HASH_SORT(*rec, record_by_id);
   pthread_mutex_unlock(&record_lock);

@@ -29,6 +29,8 @@ Config* config_parse(char* config_file) {
 
   config->max_file_size = json_object_get_double(get_obj(json, "builder", "max_file_size"));
 
+  config->subrun_hold = json_object_get_double(get_obj(json, "builder", "subrun_hold"));
+
   config->evb_slice = json_object_get_double(get_obj(json, "builder", "slice"));
 
   config->evb_ptb_clk_scale = \
@@ -69,6 +71,7 @@ void config_print(const Config* c) {
 
   printf("*  output_dir: %s\n", c->output_dir);
   printf("*  max_file_size: %0.2f GB\n", c->max_file_size);
+  printf("*  subrun_hold: %0.2f s\n", c->subrun_hold);
   printf("*  evb_port: %i\n", c->evb_port);
   printf("*  monitor_address: %s\n", c->monitor_address);
   printf("*  monitor_port: %i\n", c->monitor_port);
